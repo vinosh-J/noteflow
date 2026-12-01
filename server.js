@@ -75,4 +75,10 @@ app.put('/api/notes/:id', (req, res) => {
 app.delete('/api/notes/:id', (req, res) => res.json({ deleted: db.prepare('DELETE FROM notes WHERE id=?').run(req.params.id).changes > 0 }));
 function cryptoId() { return require('crypto').randomUUID(); }
 app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-app.listen(PORT, '0.0.0.0', () => console.log(`NoteFlow running on http://localhost:${PORT}`));
+module.exports = app;
+
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NoteFlow running on http://localhost:${PORT}`);
+  });
+}
