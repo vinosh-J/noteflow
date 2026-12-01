@@ -7,3 +7,8 @@
 .toolbar-font:focus{outline:2px solid #b8b0ee;outline-offset:1px}
 .typed-layer p{margin:0 0 8px}
 @media(max-width:560px){.toolbar-font{max-width:126px;font-size:9px;padding:6px 5px}}
+
+/* Inline handwriting recognition feedback and converted page text */
+.page .recognition-progress{position:absolute;z-index:4;top:8px;right:10px;max-width:min(88%,360px);margin:0;padding:9px 12px;border:1px solid #e6e2fa;border-radius:9px;background:#f7f5ff;color:#5c50b7;font-size:11px;box-shadow:0 3px 12px #29254b12;pointer-events:none}
+.page .recognized-page-text{margin:8px 0 12px;white-space:pre-wrap;line-height:1.65;color:#25263a}
+#recognizeBtn:disabled{opacity:.55;cursor:wait}

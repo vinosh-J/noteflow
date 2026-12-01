@@ -39,10 +39,86 @@ $('#textModeBtn').onclick=()=>{$('#typedLayer').classList.add('typing');$('#type
 function scheduleSave(){if(!currentNote)return;$('#saveStatus').textContent='● Saving…';clearTimeout(saveTimer);saveTimer=setTimeout(saveNow,650)}
 async function saveNow(){if(!currentNote)return;try{await api('/notes/'+currentNote.id,{method:'PUT',body:JSON.stringify({title:$('#noteTitle').value||'Untitled note',content:`<div data-noteflow-font="${selectedTextFont}">${$('#typedLayer').innerHTML}</div>`,strokes})});$('#saveStatus').textContent='● Saved'}catch(e){$('#saveStatus').textContent='● Not saved';toast(e.message)}}
 $('#noteTitle').addEventListener('input',scheduleSave);$('#typedLayer').addEventListener('input',scheduleSave);
-$('#recognizeBtn').onclick=()=>{if(!strokes.length)return toast('Write something on the page first, then tap Convert.');$('#recognizedText').value='';$('#recognitionProgress').classList.remove('hidden');openModal('recognitionModal');runRecognition()};
-async function runRecognition(){const progress=$('#recognitionProgress');progress.classList.remove('hidden');progress.textContent='Preparing handwriting recognition…';try{if(!window.Tesseract)throw new Error('The recognition engine did not load. Check your internet connection and refresh the page.');const scan=document.createElement('canvas');scan.width=canvas.width;scan.height=canvas.height;const scanCtx=scan.getContext('2d');scanCtx.fillStyle='#ffffff';scanCtx.fillRect(0,0,scan.width,scan.height);scanCtx.drawImage(canvas,0,0);progress.textContent='Reading your handwriting…';const result=await Tesseract.recognize(scan.toDataURL('image/png'),'eng',{logger:m=>{if(m.status)progress.textContent=m.status+(m.progress?' '+Math.round(m.progress*100)+'%':'')}});$('#recognizedText').value=(result.data.text||'').trim();progress.textContent=$('#recognizedText').value?'Recognition complete. Review the result, then insert it.':'No text was detected. Try larger, separated block letters and run it again.';if(!$('#recognizedText').value)toast('No clear text found. This experimental OCR struggles with cursive handwriting.')}catch(e){progress.textContent=e.message;toast('Could not recognize handwriting.')}}
-const runBtn=document.createElement('button');runBtn.className='secondary-btn';runBtn.textContent='Try recognition again';runBtn.onclick=runRecognition;$('#recognitionModal .modal-actions').prepend(runBtn);
-$('#insertRecognized').onclick=()=>{const text=$('#recognizedText').value.trim();if(!text)return toast('There is no recognized text to insert.');const font=$('#fontPicker').value,size=$('#fontSize').value;selectedTextFont=fontStacks[font]?font:'Kalam';$('#editorFontPicker').value=selectedTextFont;$('#typedLayer').style.fontFamily=fontStacks[selectedTextFont];const block=document.createElement('p');block.style.fontFamily=fontStacks[selectedTextFont];block.style.fontSize=size+'px';block.textContent=text;$('#typedLayer').appendChild(block);closeModals();scheduleSave();toast('Text inserted. Your original handwriting is preserved.')};
+let recognitionWorker = null;
+function recognitionStatus(message, visible=true){
+  const el=$('#recognitionProgress');
+  if(!el)return;
+  el.textContent=message;
+  el.classList.toggle('hidden',!visible);
+}
+function handwritingCrop(){
+  const ink=strokes.filter(s=>s.kind==='stroke'&&s.points?.length);
+  if(!ink.length)throw new Error('Write something on the page first, then tap Convert.');
+  const points=ink.flatMap(s=>s.points);
+  const rect=canvas.getBoundingClientRect();
+  const sx=canvas.width/rect.width, sy=canvas.height/rect.height, pad=18;
+  const minX=Math.max(0,Math.floor((Math.min(...points.map(p=>p.x))-pad)*sx));
+  const minY=Math.max(0,Math.floor((Math.min(...points.map(p=>p.y))-pad)*sy));
+  const maxX=Math.min(canvas.width,Math.ceil((Math.max(...points.map(p=>p.x))+pad)*sx));
+  const maxY=Math.min(canvas.height,Math.ceil((Math.max(...points.map(p=>p.y))+pad)*sy));
+  if(maxX<=minX||maxY<=minY)throw new Error('Could not find handwriting on the page.');
+  const crop=document.createElement('canvas'), scale=3;
+  crop.width=Math.max(1,(maxX-minX)*scale);crop.height=Math.max(1,(maxY-minY)*scale);
+  const cctx=crop.getContext('2d',{willReadFrequently:true});
+  cctx.fillStyle='#fff';cctx.fillRect(0,0,crop.width,crop.height);
+  cctx.drawImage(canvas,minX,minY,maxX-minX,maxY-minY,0,0,crop.width,crop.height);
+  const image=cctx.getImageData(0,0,crop.width,crop.height);
+  for(let i=0;i<image.data.length;i+=4){
+    const gray=image.data[i]*.299+image.data[i+1]*.587+image.data[i+2]*.114;
+    const enhanced=Math.max(0,Math.min(255,(gray-128)*1.45+128));
+    const value=enhanced<205?0:255;
+    image.data[i]=image.data[i+1]=image.data[i+2]=value;image.data[i+3]=255;
+  }
+  cctx.putImageData(image,0,0);
+  return crop;
+}
+async function getRecognitionWorker(){
+  if(!recognitionWorker){
+    recognitionWorker=await Tesseract.createWorker('eng',1,{logger:m=>{
+      if(m.status)recognitionStatus(m.status+(m.progress?' '+Math.round(m.progress*100)+'%':''));
+    }});
+    await recognitionWorker.setParameters({
+      tessedit_pageseg_mode:Tesseract.PSM.SINGLE_BLOCK,
+      preserve_interword_spaces:'1',
+      user_defined_dpi:'300'
+    });
+  }
+  return recognitionWorker;
+}
+$('#recognizeBtn').onclick=runRecognition;
+async function runRecognition(){
+  if(!strokes.some(s=>s.kind==='stroke'&&s.points?.length))
+    return toast('Write something on the page first, then tap Convert.');
+  $('#recognizeBtn').disabled=true;
+  try{
+    recognitionStatus('Preparing handwriting…');
+    if(!window.Tesseract)
+      throw new Error('The recognition engine did not load. Check your internet connection and refresh.');
+    const scan=handwritingCrop();
+    recognitionStatus('Recognizing handwriting…');
+    const worker=await getRecognitionWorker();
+    const result=await worker.recognize(scan);
+    const text=(result.data.text||'').trim();
+    if(!text){
+      recognitionStatus('No clear text detected. Try writing larger and leave more space between words.');
+      return;
+    }
+    const block=document.createElement('p');
+    block.className='recognized-page-text';
+    block.style.fontFamily=fontStacks[selectedTextFont]||fontStacks.Kalam;
+    block.textContent=text;
+    $('#typedLayer').appendChild(block);
+    $('#typedLayer').classList.remove('typing');
+    scheduleSave();
+    recognitionStatus('Converted and added to this notebook page ✓');
+    toast('Handwriting converted directly on the page.');
+  }catch(e){
+    recognitionStatus(e.message||'Recognition failed. Please try again.');
+    toast('Could not recognize handwriting.');
+  }finally{
+    $('#recognizeBtn').disabled=false;
+  }
+}
 $('#fontPicker').onchange=()=>{const font=$('#fontPicker').value;selectedTextFont=fontStacks[font]?font:'Kalam';$('#editorFontPicker').value=selectedTextFont;$('#typedLayer').style.fontFamily=fontStacks[selectedTextFont]};
 $('#editorFontPicker').onchange=()=>{selectedTextFont=$('#editorFontPicker').value;$('#typedLayer').style.fontFamily=fontStacks[selectedTextFont]||fontStacks.Kalam;const sel=window.getSelection();if(sel.rangeCount&&sel.toString())document.execCommand('fontName',false,fontStacks[selectedTextFont]||fontStacks.Kalam);scheduleSave()};
 $('#exportBtn').onclick=()=>{const page=$('#page');const win=window.open('','_blank');if(!win)return toast('Allow pop-ups to export this page.');win.document.write(`<html><head><title>${escapeHtml($('#noteTitle').value)}</title><style>body{font:16px Arial;line-height:1.8;padding:40px;white-space:pre-wrap}h1{font-size:24px}</style></head><body><h1>${escapeHtml($('#noteTitle').value)}</h1>${$('#typedLayer').innerHTML}<p><small>Handwriting canvas is preserved in the app. For a full-page PDF, use Share → Print → Save as PDF from Safari.</small></p></body></html>`);win.document.close();win.print()};
